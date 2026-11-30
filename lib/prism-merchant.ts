@@ -408,10 +408,31 @@ async function generateOrderNumber(admin: SupabaseClient, requested: string): Pr
   return `PUG-${Date.now()}-${suffix}`;
 }
 
-async function handleQuote(admin: SupabaseClient, request: Request, body: Record<string, unknown>) {
-  const { userId } = await resolveAccount(admin, request);
+function resolveUserRpcClient(
+  admin: SupabaseClient,
+  accessToken: string | null,
+  deps: MerchantDeps = {},
+): SupabaseClient {
+  return (
+    deps.userClient ??
+    (accessToken && !deps.admin ? createUserSupabaseClient(accessToken) : admin)
+  );
+}
+
+async function handleQuote(
+  admin: SupabaseClient,
+  request: Request,
+  body: Record<string, unknown>,
+  deps: MerchantDeps = {},
+) {
+  const { userId, accessToken } = await resolveAccount(admin, request);
+  const pricingClient = resolveUserRpcClient(admin, accessToken, deps);
   const parsed = extractCartFields(body.cart);
-  const { lines, quoteSummary } = await computeAuthoritativeQuote(admin, userId, parsed);
+  const { lines, quoteSummary } = await computeAuthoritativeQuote(
+    pricingClient,
+    userId,
+    parsed,
+  );
   return {
     nativeQuote: true,
     lines,
@@ -428,9 +449,7 @@ async function handlePrepare(
   deps: MerchantDeps = {},
 ) {
   const { userId, accessToken } = await resolveAccount(admin, request);
-  const rpcClient =
-    deps.userClient ??
-    (accessToken && !deps.admin ? createUserSupabaseClient(accessToken) : admin);
+  const rpcClient = resolveUserRpcClient(admin, accessToken, deps);
   const prismOrderId = typeof body.prismOrderId === "string" ? body.prismOrderId.trim() : "";
   if (!UUID_RE.test(prismOrderId)) {
     throw new MerchantHttpError(400, "Invalid checkout order ID.");
@@ -490,7 +509,7 @@ async function handlePrepare(
     };
   }
 
-  const { pricing } = await computeAuthoritativeQuote(admin, userId, parsed);
+  const { pricing } = await computeAuthoritativeQuote(rpcClient, userId, parsed);
   const actualMinor = cents(pricing.accounting.customerTotal);
   if (actualMinor !== expectedAmountMinor) {
     throw new MerchantHttpError(409, "The order total changed. Review checkout before paying.");
@@ -660,6 +679,12 @@ async function handlePrepare(
         },
       );
       if (promoRedeemError) {
+        if ((promoRedeemError as { code?: unknown }).code === "P0001") {
+          throw new MerchantHttpError(
+            409,
+            promoRedeemError.message || "This promo code could not be applied.",
+          );
+        }
         throw promoRedeemError;
       }
     }
@@ -976,7 +1001,7 @@ export async function handleMerchantRequest(
       return Response.json(await handleCatalog(admin), { headers: PRIVATE_HEADERS });
     }
     if (operation === "quote") {
-      return Response.json(await handleQuote(admin, request, body), { headers: PRIVATE_HEADERS });
+      return Response.json(await handleQuote(admin, request, body, deps), { headers: PRIVATE_HEADERS });
     }
     if (operation === "prepare") {
       return Response.json(await handlePrepare(admin, request, body, deps), { headers: PRIVATE_HEADERS });

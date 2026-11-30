@@ -13,11 +13,13 @@ function createFakeSupabase({
   orderItemCount = 1,
   markPaidResult = { error: null },
   userForJwt = null,
+  validatePromoResult = { data: null, error: null },
 }: {
   orderRow?: Record<string, unknown> | null;
   orderItemCount?: number;
   markPaidResult?: { error: { message: string } | null };
   userForJwt?: { id: string; email: string; user_metadata?: Record<string, unknown> } | null;
+  validatePromoResult?: { data: unknown; error: { code?: string; message: string } | null };
 } = {}) {
   const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const updateCalls: Array<{ table: string; values: Record<string, unknown> }> = [];
@@ -267,6 +269,9 @@ function createFakeSupabase({
       }
       if (name === "mark_order_paid") {
         return markPaidResult;
+      }
+      if (name === "validate_checkout_promo") {
+        return validatePromoResult;
       }
       return { data: null, error: null };
     },
@@ -667,6 +672,97 @@ describe("PugPep hidden PRISM checkout", () => {
     expect(user.rpcCalls.some((c) => c.name === "finalize_sales_rep_order_attribution")).toBe(true);
     expect(user.rpcCalls.some((c) => c.name === "lock_order_financial_snapshot")).toBe(true);
     expect(admin.rpcCalls.some((c) => c.name === "add_order_ledger_entry")).toBe(false);
+  });
+
+  it("evaluates signed-in promo codes via userClient on both quote and prepare instead of service_role admin", async () => {
+    const { handleMerchantRequest } = await import("../lib/prism-merchant");
+    const admin = createFakeSupabase({
+      orderRow: null,
+      userForJwt: { id: USER_ID, email: "researcher@pugpep.com" },
+      validatePromoResult: {
+        data: null,
+        error: { code: "P0001", message: "You must be signed in to use a promo code." },
+      },
+    });
+    const user = createFakeSupabase({
+      validatePromoResult: {
+        data: {
+          valid: true,
+          source: "general",
+          code: "SAVE10",
+          discount_type: "percent",
+          discount_value: 10,
+          minimum_spend: 0,
+          exclude_sale_items: false,
+          discount_allowed: true,
+          message: "Promo applied.",
+        },
+        error: null,
+      },
+    });
+
+    const cart = {
+      customer_name: "Test Researcher",
+      customer_email: "researcher@pugpep.com",
+      address: "100 Science Way",
+      city: "Austin",
+      state: "TX",
+      zip: "78701",
+      country: "US",
+      shipping_method: "standard",
+      discount_code: "SAVE10",
+      items: [{ id: OPTION_ID, qty: 2 }],
+      consent: { age_ok: true, research_use_ok: true, terms_ok: true },
+    };
+
+    const quoteRes = await handleMerchantRequest(
+      new Request("https://pugpep.com/api/prism/merchant", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-prism-merchant-secret": MERCHANT_SECRET,
+          "x-prism-account": "header.payload.sig",
+        },
+        body: JSON.stringify({ prismOperation: "quote", cart }),
+      }),
+      { admin: admin.client, userClient: user.client },
+    );
+
+    expect(quoteRes.status).toBe(200);
+    const quoteBody = await quoteRes.json();
+    expect(quoteBody.quotes.standard.subtotal).toBe(100);
+    expect(quoteBody.quotes.standard.discount).toBe(10);
+    expect(quoteBody.quotes.standard.total).toBe(102);
+    expect(user.rpcCalls.some((c) => c.name === "validate_checkout_promo")).toBe(true);
+    expect(admin.rpcCalls.some((c) => c.name === "validate_checkout_promo")).toBe(false);
+
+    const prepRes = await handleMerchantRequest(
+      new Request("https://pugpep.com/api/prism/merchant", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-prism-merchant-secret": MERCHANT_SECRET,
+          "x-prism-account": "header.payload.sig",
+        },
+        body: JSON.stringify({
+          prismOperation: "prepare",
+          prismOrderId: ORDER_ID,
+          expectedAmountMinor: 10200,
+          cart,
+        }),
+      }),
+      { admin: admin.client, userClient: user.client },
+    );
+
+    expect(prepRes.status).toBe(200);
+    expect(await prepRes.json()).toEqual({
+      prepared: true,
+      orderId: ORDER_ID,
+      orderNumber: expect.stringMatching(/^PUG-/),
+      total: 102,
+    });
+    expect(user.rpcCalls.some((c) => c.name === "redeem_general_promo_for_order")).toBe(true);
+    expect(admin.rpcCalls.some((c) => c.name === "validate_checkout_promo")).toBe(false);
   });
 
   it("createMountHandoffTransport serves initial bootstrap, status, and express quote without extra network round-trips", async () => {
