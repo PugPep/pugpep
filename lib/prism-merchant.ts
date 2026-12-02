@@ -10,6 +10,7 @@ import { prismMerchantSecret } from "./prism-config";
 import { calculateServerPricing } from "./pricing/pricingEngine";
 import { roundCurrency } from "./pricing/utils";
 import { sendSms } from "./sendSms";
+import { processPaidOrderNotifications } from "./payment/paidNotifications";
 
 const PRIVATE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
@@ -853,6 +854,11 @@ async function handleNotify(
     throw new MerchantHttpError(400, "Invalid order ID.");
   }
 
+  // Keep the legacy path available until the coordinated rollout.
+  if (process.env.PAID_NOTIFICATIONS_ENABLED === "true") {
+    return await processPaidOrderNotifications(admin, orderId, deps);
+  }
+
   const { data: orderData, error: orderError } = await admin
     .from("orders")
     .select(
@@ -1007,7 +1013,18 @@ export async function handleMerchantRequest(
       return Response.json(await handlePrepare(admin, request, body, deps), { headers: PRIVATE_HEADERS });
     }
     if (operation === "settle") {
-      return Response.json(await handleSettle(admin, body), { headers: PRIVATE_HEADERS });
+      const settlement = await handleSettle(admin, body);
+      if (process.env.PAID_NOTIFICATIONS_ENABLED === "true") {
+        try {
+          await processPaidOrderNotifications(admin, settlement.orderId, deps);
+        } catch {
+          // Payment is already recorded; the queue worker will retry.
+          console.error("Paid notification dispatch failed after settlement.", {
+            orderId: settlement.orderId,
+          });
+        }
+      }
+      return Response.json(settlement, { headers: PRIVATE_HEADERS });
     }
     if (operation === "notify") {
       return Response.json(await handleNotify(admin, body, deps), { headers: PRIVATE_HEADERS });

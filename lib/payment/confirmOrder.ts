@@ -12,7 +12,6 @@ import {
   restoreRewardPoints,
 } from "./rewards";
 import { rollbackOrder } from "./rollbackOrder";
-import { sendOrderNotifications } from "./notifications";
 
 import type {
   CustomerProfileRow,
@@ -431,10 +430,7 @@ export async function confirmOrderTransaction({
       throw lockError;
     }
 
-    await sendOrderNotifications({
-      order,
-      pricing,
-    });
+    // Paid-order confirmations are queued by the database on payment.
 
     await trackEvent({
       event_type:

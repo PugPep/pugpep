@@ -1,3 +1,4 @@
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -148,6 +149,10 @@ function createSupabaseMock() {
 
   return {
     auth,
+    rpc: vi.fn().mockResolvedValue({
+      data: false,
+      error: null,
+    }),
     from: vi.fn((table: string) => makeQuery(table)),
   } as any;
 }
@@ -657,6 +662,7 @@ describe("pricingEngine highest promotional discount", () => {
     expect(line.campaignLineRevenue).toBe(100);
     expect(line.actualUnitPrice).toBe(100);
     expect(line.saleDiscountAmount).toBe(0);
+
     expect(
       result.discounts.generalPromoDiscount
     ).toBe(15);

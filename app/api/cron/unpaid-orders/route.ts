@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { processPaidNotificationQueue } from "../../../../lib/payment/paidNotifications";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -143,6 +144,7 @@ export async function GET(request: NextRequest) {
     cancellationEmails: 0,
     skipped: 0,
     errors: [] as string[],
+    paidNotifications: { enabled: false, examined: 0, emailsSent: 0, smsSent: 0, errors: [] as string[] },
   };
 
   async function getOrder(id: string): Promise<Order> {
@@ -260,6 +262,17 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // Process paid confirmations independently of the unpaid-order workflow.
+  // Keep batches small to limit execution time; remaining jobs stay queued.
+  if (process.env.PAID_NOTIFICATIONS_ENABLED === "true") {
+    try {
+      summary.paidNotifications = await processPaidNotificationQueue(db, 5);
+      summary.errors.push(...summary.paidNotifications.errors);
+    } catch {
+      summary.errors.push("Paid notification queue processing failed.");
+    }
+  }
+
   // Only live, unpaid orders. Deleted and closed historical orders are excluded.
   const { data: due, error: dueError } = await db
     .from("orders")
@@ -312,6 +325,12 @@ export async function GET(request: NextRequest) {
     cancellations: summary.cancellations,
     cancellationEmails: summary.cancellationEmails,
     skipped: summary.skipped,
+    paidNotifications: {
+      enabled: summary.paidNotifications.enabled,
+      examined: summary.paidNotifications.examined,
+      emailsSent: summary.paidNotifications.emailsSent,
+      smsSent: summary.paidNotifications.smsSent,
+    },
     errorCount: summary.errors.length,
   });
   return NextResponse.json(summary, { status: summary.errors.length ? 207 : 200 });

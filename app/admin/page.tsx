@@ -352,6 +352,42 @@ export default function AdminPage() {
           : `Order ${order.order_number} marked paid. Revenue and eligible commission are now active.`
       );
 
+      if (!currentlyPaid) {
+        // Payment is already recorded. A notification failure must not
+        // undo payment; the scheduled queue processor will retry it.
+        try {
+          const { data: { session }, error: sessionError } =
+            await supabase.auth.getSession();
+
+          if (sessionError || !session?.access_token) {
+            throw new Error("No active admin session.");
+          }
+
+          const response = await fetch("/api/admin/paid-notifications", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({ orderId: id }),
+          });
+
+          const result = await response.json().catch(() => null);
+
+          if (!response.ok || result?.ok !== true) {
+            throw new Error("Notification attempt was unsuccessful.");
+          }
+
+          if (result.emailSent) {
+            setNotice(`Order ${order.order_number} marked paid. Confirmation email accepted by the email provider.`);
+          } else if (result.emailStatus !== "disabled") {
+            setNotice(`Order ${order.order_number} marked paid. Confirmation email is awaiting processing.`);
+          }
+        } catch {
+          setNotice(`Order ${order.order_number} marked paid. Notification could not be confirmed; scheduled processing will retry eligible queued notifications.`);
+        }
+      }
+
       await loadOrders();
     } finally {
       setMarkingPaidOrderId(
