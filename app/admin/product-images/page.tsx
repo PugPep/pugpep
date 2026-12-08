@@ -458,17 +458,38 @@ export default function ProductImagesAdminPage() {
       bulkPreviews;
   }, [bulkPreviews]);
 
+  // Blob URLs belong to committed previews, not React state updaters.
+  // React may replay an updater; revoking inside one can invalidate the
+  // very URL that a subsequent render still needs.
+  const committedPreviewUrlsRef = useRef<Set<string>>(new Set());
+  const ownedPreviewUrlsRef = useRef<Set<string>>(new Set());
+
+  function createPreviewUrl(blob: Blob): string {
+    const url = URL.createObjectURL(blob);
+    ownedPreviewUrlsRef.current.add(url);
+    return url;
+  }
+
+  useEffect(() => {
+    const nextUrls = new Set<string>();
+    if (previewUrl) nextUrls.add(previewUrl);
+    for (const item of bulkPreviews) {
+      if (item.previewUrl) nextUrls.add(item.previewUrl);
+    }
+    for (const url of committedPreviewUrlsRef.current) {
+      if (!nextUrls.has(url) && ownedPreviewUrlsRef.current.has(url)) {
+        URL.revokeObjectURL(url);
+        ownedPreviewUrlsRef.current.delete(url);
+      }
+    }
+    committedPreviewUrlsRef.current = nextUrls;
+  }, [previewUrl, bulkPreviews]);
+
   useEffect(() => {
     return () => {
-      bulkPreviewsRef.current.forEach(
-        (item) => {
-          if (item.previewUrl) {
-            URL.revokeObjectURL(
-              item.previewUrl
-            );
-          }
-        }
-      );
+      for (const url of ownedPreviewUrlsRef.current) URL.revokeObjectURL(url);
+      ownedPreviewUrlsRef.current.clear();
+      committedPreviewUrlsRef.current.clear();
     };
   }, []);
 
@@ -1306,13 +1327,6 @@ export default function ProductImagesAdminPage() {
             );
           }
 
-          if (
-            previewUrl
-          ) {
-            URL.revokeObjectURL(
-              previewUrl
-            );
-          }
 
           setPreviewUrl("");
 
@@ -2157,18 +2171,9 @@ export default function ProductImagesAdminPage() {
       const blob =
         await response.blob();
 
-      if (
-        previewUrl
-      ) {
-        URL.revokeObjectURL(
-          previewUrl
-        );
-      }
 
       const nextPreviewUrl =
-        URL.createObjectURL(
-          blob
-        );
+        createPreviewUrl(blob);
 
       setPreviewUrl(
         nextPreviewUrl
@@ -2668,7 +2673,7 @@ export default function ProductImagesAdminPage() {
       const nextItem: BulkPreviewItem = {
         productId: product.id,
         productName: product.name,
-        previewUrl: URL.createObjectURL(blob),
+        previewUrl: createPreviewUrl(blob),
         fitStatus: fit.fitStatus,
         reasons: fit.reasons,
         approved: false,
@@ -2676,9 +2681,6 @@ export default function ProductImagesAdminPage() {
         letteringColor,
       };
       const priorItems = bulkPreviewsRef.current;
-      for (const item of priorItems) {
-        if ((!sameTemplate || item.productId === product.id) && item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      }
       const nextItems = sameTemplate
         ? [...priorItems.filter((item) => item.productId !== product.id), nextItem]
         : [nextItem];
@@ -2765,15 +2767,6 @@ export default function ProductImagesAdminPage() {
     const batchColor = referenceItem?.letteringColor || getValidHexColor(customPickerColor);
     const currentItems = new Map(bulkPreviews.map((item) => [item.productId, item]));
 
-    bulkPreviews.forEach(
-      (item) => {
-        if (item.previewUrl) {
-          URL.revokeObjectURL(
-            item.previewUrl
-          );
-        }
-      }
-    );
 
     setBulkPreviews([]);
     setBulkPreviewing(true);
@@ -2862,9 +2855,7 @@ export default function ProductImagesAdminPage() {
           productName:
             product.name,
           previewUrl:
-            URL.createObjectURL(
-              blob
-            ),
+            createPreviewUrl(blob),
           fitStatus:
             fit.fitStatus,
           reasons:
@@ -3091,11 +3082,10 @@ export default function ProductImagesAdminPage() {
         letteringColor: item.letteringColor || getManualOrProductColor(product),
       });
       if (latestLivePreviewByProductRef.current[productId] !== requestId) return;
-      const nextUrl = URL.createObjectURL(blob);
+      const nextUrl = createPreviewUrl(blob);
       const fit = runFitCheck(product, template, item.layout);
       setBulkPreviews((current) => current.map((entry) => {
         if (entry.productId !== productId) return entry;
-        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
         return {
           ...entry,
           previewUrl: nextUrl,
@@ -3107,11 +3097,8 @@ export default function ProductImagesAdminPage() {
       // The per-product lettering editor and Step 2 Generated Preview use
       // different image state. Keep Step 2 in sync with the approved bytes.
       if (selectedProductId === productId) {
-        const approvedStepTwoUrl = URL.createObjectURL(blob);
-        setPreviewUrl((previousUrl) => {
-          if (previousUrl) URL.revokeObjectURL(previousUrl);
-          return approvedStepTwoUrl;
-        });
+        const approvedStepTwoUrl = createPreviewUrl(blob);
+        setPreviewUrl(approvedStepTwoUrl);
       }
       setEditingPreviewId("");
       setStatus(`${product.name}: edited preview saved and approved. It has not been published to the live store.`);
@@ -3214,9 +3201,7 @@ export default function ProductImagesAdminPage() {
       }
 
       const nextUrl =
-        URL.createObjectURL(
-          blob
-        );
+        createPreviewUrl(blob);
 
       const fit =
         runFitCheck(
@@ -3235,14 +3220,11 @@ export default function ProductImagesAdminPage() {
               ) {
                 return entry;
               }
-
-              if (
-                entry.previewUrl
-              ) {
-                URL.revokeObjectURL(
-                  entry.previewUrl
-                );
+              if (JSON.stringify(entry.layout) !== JSON.stringify(item.layout) ||
+                  entry.letteringColor !== item.letteringColor) {
+                return entry;
               }
+
 
               return {
                 ...entry,
@@ -3341,9 +3323,6 @@ export default function ProductImagesAdminPage() {
       return;
     }
 
-    const requestId =
-      livePreviewSequenceRef.current + 1;
-
     const timer =
       window.setTimeout(
         () => {
@@ -3351,7 +3330,6 @@ export default function ProductImagesAdminPage() {
             editingPreviewId,
             {
               silent: true,
-              requestId,
             }
           );
         },
@@ -3791,9 +3769,6 @@ export default function ProductImagesAdminPage() {
 
   function syncImageSelections(nextProductId: string, nextTemplate: Template | undefined, nextFamily: "all" | ResearchFamily) {
     if ((nextTemplate?.id || "") !== selectedTemplateId) {
-      for (const item of bulkPreviewsRef.current) {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      }
       bulkPreviewsRef.current = [];
       setBulkPreviews([]);
     }
