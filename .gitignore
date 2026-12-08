@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+# Local Supabase development files
+/supabase/.gitignore
+/supabase/config.jsonc
+/supabase/schema.sql
+/supabase/.temp/
+/supabase/.branches/

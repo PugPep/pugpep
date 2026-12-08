@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { parse, type Font } from "opentype.js";
 import sharp, {
 
   type OverlayOptions,
@@ -27,24 +29,42 @@ type RenderTemplate = ProductImageTemplate & {
 
 };
 
-function escapeXml(
+// Use packaged font outlines rather than system fonts. Sharp only renders paths.
+let labelFont: Font | undefined;
+function getLabelFont(): Font {
+  if (!labelFont) {
+    const bytes = readFileSync(
+      require.resolve("@fontsource/roboto/files/roboto-latin-900-normal.woff")
+    );
+    const buffer = new Uint8Array(bytes).buffer;
+    labelFont = parse(buffer);
+  }
+  return labelFont;
+}
 
-  value: string
-
+function outlineText(
+  value: string, x: number, y: number, size: number,
+  spacing: number, fill: string, filter: string
 ): string {
-
-  return value
-
-    .replace(/&/g, "&amp;")
-
-    .replace(/</g, "&lt;")
-
-    .replace(/>/g, "&gt;")
-
-    .replace(/"/g, "&quot;")
-
-    .replace(/'/g, "&apos;");
-
+  if (!value.trim()) return "";
+  if (!Number.isFinite(size) || size <= 0) {
+    throw new Error("Label font size must be positive.");
+  }
+  const font = getLabelFont();
+  for (const character of value) {
+    if (!font.charToGlyphIndex(character)) {
+      throw new Error(`Label font does not support character: ${character}`);
+    }
+  }
+  const path = font.getPath(value, 0, 0, size, {
+    kerning: true,
+    letterSpacing: spacing / size,
+  });
+  const bounds = path.getBoundingBox();
+  const dx = x - (bounds.x1 + bounds.x2) / 2;
+  const dy = y - (bounds.y1 + bounds.y2) / 2;
+  const safeFill = /^#[0-9a-fA-F]{6}$/.test(fill) ? fill : "#f5f7fa";
+  return `<path d="${path.toPathData(3)}" transform="translate(${dx} ${dy})" fill="${safeFill}" filter="url(#${filter})"/>`;
 }
 
 function splitProductName(
@@ -489,24 +509,6 @@ function createTextLayer(
 
     );
 
-  const safeProductNameLines =
-
-    productNameLines.map(
-
-      (line) =>
-
-        escapeXml(line)
-
-    );
-
-  const safeStrength =
-
-    escapeXml(
-
-      strength.toUpperCase()
-
-    );
-
   const requestedNameSize =
 
     template.name_font_size ??
@@ -569,132 +571,28 @@ function createTextLayer(
 
     template.name_y -
 
-    ((safeProductNameLines.length - 1) *
+    ((productNameLines.length - 1) *
 
       nameLineHeight) /
 
       2;
 
-  const nameMarkup =
+  const nameMarkup = productNameLines.map((line, index) =>
+    outlineText(line, width / 2, nameStartY + index * nameLineHeight,
+      nameFontSize, productNameLetterSpacing, palette.primary, "nameGlow")
+  ).join("");
 
-    safeProductNameLines
+  const strengthMarkup = strength
+    ? outlineText(strength.toUpperCase(), width / 2, template.strength_y,
+        strengthFontSize, 1.5, palette.primary, "textGlow")
+    : "";
 
-      .map(
-
-        (line, index) => `
-
-          <text
-
-            x="${width / 2}"
-
-            y="${nameStartY + index * nameLineHeight}"
-
-            text-anchor="middle"
-
-            dominant-baseline="middle"
-
-            fill="${palette.primary}"
-
-            font-family="Arial, Helvetica, sans-serif"
-
-            font-size="${nameFontSize}"
-
-            font-weight="900"
-
-            letter-spacing="${productNameLetterSpacing}"
-
-            filter="url(#nameGlow)"
-
-          >
-
-            ${line}
-
-          </text>
-
-        `
-
-      )
-
-      .join("");
-
-  const strengthMarkup =
-
-    strength
-
-      ? `
-
-        <text
-
-          x="${width / 2}"
-
-          y="${template.strength_y}"
-
-          text-anchor="middle"
-
-          dominant-baseline="middle"
-
-          fill="${palette.primary}"
-
-          font-family="Arial, Helvetica, sans-serif"
-
-          font-size="${strengthFontSize}"
-
-          font-weight="900"
-
-          letter-spacing="1.5"
-
-          filter="url(#textGlow)"
-
-        >
-
-          ${safeStrength}
-
-        </text>
-
-      `
-
-      : "";
-
-  // Independent color for the disclaimer. Older templates continue using white.
   const requestedResearchColor = String(template.research_text_color || "").trim();
   const researchTextColor = /^#[0-9a-fA-F]{6}$/.test(requestedResearchColor)
-    ? requestedResearchColor
-    : "#f5f7fa";
-
+    ? requestedResearchColor : "#f5f7fa";
   const researchMarkup = template.show_research_text !== false
-
-    ? `
-
-      <text
-
-        x="${width / 2}"
-
-        y="${template.research_text_y}"
-
-        text-anchor="middle"
-
-        dominant-baseline="middle"
-
-        fill="${researchTextColor}"
-
-        font-family="Arial, Helvetica, sans-serif"
-
-        font-size="${researchFontSize}"
-
-        font-weight="800"
-
-        letter-spacing="3"
-
-        filter="url(#textGlow)"
-
-      >
-
-        FOR RESEARCH USE ONLY
-
-      </text>
-
-      `
-
+    ? outlineText("FOR RESEARCH USE ONLY", width / 2, template.research_text_y,
+        researchFontSize, 3, researchTextColor, "textGlow")
     : "";
 
   const svg = `
