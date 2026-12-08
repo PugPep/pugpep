@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { parse, type Font } from "opentype.js";
 import sharp, {
 
@@ -34,7 +35,7 @@ let labelFont: Font | undefined;
 function getLabelFont(): Font {
   if (!labelFont) {
     const bytes = readFileSync(
-      require.resolve("@fontsource/roboto/files/roboto-latin-900-normal.woff")
+      join(process.cwd(), "node_modules", "@fontsource", "roboto", "files", "roboto-latin-900-normal.woff")
     );
     const buffer = new Uint8Array(bytes).buffer;
     labelFont = parse(buffer);

@@ -12,11 +12,14 @@
     "test:pricing": "vitest run lib/pricing"
   },
   "dependencies": {
+    "@fontsource/roboto": "^5.0.0",
     "@supabase/ssr": "^0.12.5",
     "@supabase/supabase-js": "^2.112.4",
+    "@types/opentype.js": "^1.3.10",
     "emailjs-com": "^3.2.0",
     "html5-qrcode": "^2.3.8",
     "next": "16.2.4",
+    "opentype.js": "^1.3.3",
     "qrcode": "^1.5.4",
     "react": "19.2.4",
     "react-dom": "19.2.4",
