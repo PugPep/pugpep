@@ -72,7 +72,6 @@ type OrderItem = {
   quantity: number | null;
   line_revenue: number | string | null;
   price: number | string | null;
-  lot_number: string | null;
 };
 
 type NotificationDependencies = {
@@ -97,6 +96,18 @@ function notificationsEnabled(): boolean {
   return (
     process.env.PAID_NOTIFICATIONS_ENABLED === "true"
   );
+}
+
+function smsNotificationsEnabled(): boolean {
+  return process.env.SMS_NOTIFICATIONS_ENABLED === "true";
+}
+
+// Only explicitly constructed, non-sensitive diagnostic messages are persisted.
+class NotificationDiagnostic extends Error {}
+
+function safeDatabaseCode(code: unknown): string {
+  return typeof code === "string" && /^(?:[A-Z0-9]{5}|PGRST[0-9]{3})$/.test(code)
+    ? code : "unknown";
 }
 
 function money(value: unknown): string {
@@ -160,7 +171,7 @@ async function loadOrder(
     .maybeSingle();
 
   if (error) {
-    throw new Error("Unable to retrieve paid order.");
+    throw new NotificationDiagnostic(`Unable to retrieve paid order (database code ${safeDatabaseCode(error.code)}).`);
   }
 
   return data as PaidOrder | null;
@@ -334,9 +345,7 @@ async function defaultSendEmail(
   });
 
   if (!response.ok) {
-    throw new Error(
-      `EmailJS returned HTTP ${response.status}.`
-    );
+    throw new NotificationDiagnostic(`EmailJS returned HTTP ${response.status}.`);
   }
 }
 
@@ -364,36 +373,33 @@ async function sendPaidOrderEmail(
     ""
   ).trim();
 
-  if (!privateKey || !serviceId || !publicKey) {
-    throw new Error(
-      "EmailJS server credentials are incomplete."
-    );
+  const missing = [
+    !privateKey && "EMAILJS_PRIVATE_KEY",
+    !serviceId && "EMAILJS_SERVICE_ID (or NEXT_PUBLIC_EMAILJS_SERVICE_ID)",
+    !publicKey && "EMAILJS_PUBLIC_KEY (or NEXT_PUBLIC_EMAILJS_PUBLIC_KEY)",
+  ].filter(Boolean);
+  if (missing.length) {
+    throw new NotificationDiagnostic(`Missing EmailJS configuration: ${missing.join(", ")}.`);
   }
 
   if (!order.customer_email?.trim()) {
-    throw new Error(
-      "Order has no customer email address."
-    );
+    throw new NotificationDiagnostic("Order has no customer email address.");
   }
 
   const { data: items, error } = await db
     .from("order_items")
     .select(
-      "product_name,dosage,quantity,line_revenue,price,lot_number"
+      "product_name,dosage,quantity,line_revenue,price"
     )
     .eq("order_id", order.id)
     .order("id", { ascending: true });
 
   if (error) {
-    throw new Error(
-      "Unable to retrieve order items."
-    );
+    throw new NotificationDiagnostic(`Unable to retrieve order items (database code ${safeDatabaseCode(error.code)}).`);
   }
 
   if (!items?.length) {
-    throw new Error(
-      "Order has no saved product items."
-    );
+    throw new NotificationDiagnostic("Order has no saved product items.");
   }
 
   const emailItems = (items as OrderItem[]).map(
@@ -404,22 +410,14 @@ async function sendPaidOrderEmail(
       const dosage =
         item.dosage || "";
 
-      const lotNumber =
-        String(item.lot_number || "").trim();
-
       const displayName = dosage
         ? `${productName} (${dosage})`
         : productName;
 
       return {
-        name: lotNumber
-          ? `${displayName} — Lot ${lotNumber}`
-          : displayName,
+        name: displayName,
 
         dosage,
-
-        lot_number:
-          lotNumber || "Not captured",
 
         quantity: Math.max(
           1,
@@ -499,9 +497,7 @@ async function sendPaidOrderSms(
     order.customer_phone?.trim();
 
   if (!phone) {
-    throw new Error(
-      "Order has no customer phone number."
-    );
+    throw new NotificationDiagnostic("Order has no customer phone number.");
   }
 
   const sendSmsFn =
@@ -523,9 +519,7 @@ async function sendPaidOrderSms(
       result.success === false
     )
   ) {
-    throw new Error(
-      "SMS provider rejected the notification."
-    );
+    throw new NotificationDiagnostic("SMS provider rejected the notification.");
   }
 }
 
@@ -590,10 +584,13 @@ async function processChannel(
   } catch (error) {
     outcome = "failed";
 
-    reason =
-      channel === "email"
-        ? "Confirmation email attempt failed."
-        : "Confirmation SMS attempt failed.";
+    reason = error instanceof NotificationDiagnostic
+      ? error.message
+      : error instanceof Error && error.name === "TimeoutError"
+        ? "Notification request timed out."
+        : error instanceof TypeError
+          ? "Notification encountered a network or runtime TypeError."
+          : `Confirmation ${channel} attempt failed (unexpected error).`;
 
     console.error(
       "Paid notification failed:",
@@ -601,6 +598,7 @@ async function processChannel(
         orderId,
         channel,
         attempts: claim.attempts,
+        reason,
         errorType:
           error instanceof Error
             ? error.name
@@ -661,12 +659,9 @@ export async function processPaidOrderNotifications(
         deps
       ),
 
-      processChannel(
-        db,
-        orderId,
-        "sms",
-        deps
-      ),
+      smsNotificationsEnabled()
+        ? processChannel(db, orderId, "sms", deps)
+        : Promise.resolve<NotificationStatus>("disabled"),
     ]);
 
   const emailStatus: NotificationStatus =
@@ -738,7 +733,8 @@ export async function processPaidNotificationQueue(
 
   const errors: string[] = [];
 
-  for (const channel of ["email", "sms"] as const) {
+  const channels: Channel[] = smsNotificationsEnabled() ? ["email", "sms"] : ["email"];
+  for (const channel of channels) {
     const { data, error } = await db
       .from(QUEUE_TABLE)
       .select(
