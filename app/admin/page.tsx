@@ -834,7 +834,8 @@ export default function AdminPage() {
     status = deliveryStatus,
     tracking = trackingNumber,
     notifyCustomer = false,
-    carrier: ShippingCarrier | "" = shippingCarrier
+    carrier: ShippingCarrier | "" = shippingCarrier,
+    resendTrackingEmail = false
   ) {
     if (!orderId || savingDelivery) {
       return;
@@ -878,21 +879,43 @@ export default function AdminPage() {
       return;
     }
 
+    if (resendTrackingEmail) {
+      if (!cleanedTracking || !carrier || !currentOrder.customer_email?.trim() ||
+          currentOrder.is_internal_order || currentOrder.status !== "paid" ||
+          !["processed", "shipped", "out for delivery", "delivered"].includes(previousStatus) ||
+          finalStatus !== previousStatus) {
+        setNotice("Tracking email requires an open, paid customer order with an existing fulfillment status, tracking number, carrier and email address.");
+        return;
+      }
+      const confirmed = window.confirm(
+        `Are you sure you want to save tracking and resend the email for order ${currentOrder.order_number}?\n\n` +
+        `Previous: ${currentOrder.tracking_carrier?.toUpperCase() || "Unknown"} / ${currentOrder.tracking_number || "None"}\n` +
+        `New: ${carrier.toUpperCase()} / ${cleanedTracking}\n\n` +
+        `The customer will receive another email. Shipping status will remain ${previousStatus}.`
+      );
+      if (!confirmed) return;
+    }
+
     setSavingDelivery(true);
     setNotice("");
 
     try {
-      const { error } = await supabase
+      const { data: savedOrder, error } = await supabase
         .from("orders")
         .update({
           shipping_status: finalStatus,
           tracking_number: cleanedTracking || null,
+          tracking_carrier: cleanedTracking ? carrier : null,
         })
-        .eq("id", orderId);
+        .eq("id", orderId)
+        .is("closed_at", null)
+        .is("deleted_at", null)
+        .select("id")
+        .maybeSingle();
 
-      if (error) {
+      if (error || !savedOrder) {
         setNotice(
-          `Delivery information could not be saved: ${error.message}`
+          `Delivery information could not be saved: ${error?.message || "Order is locked or unavailable."}`
         );
         return;
       }
@@ -946,7 +969,13 @@ export default function AdminPage() {
           warnings.push("Carrier selection could not be saved.");
         }
 
-        if (newlyProcessed || (notifyCustomer && finalStatus === "shipped")) {
+        if (resendTrackingEmail && warnings.length > 0) {
+          setNotice(`Tracking saved, but carrier registration failed. Email was not sent. ${warnings.join(" ")}`);
+          await loadOrders();
+          return;
+        }
+
+        if (resendTrackingEmail || newlyProcessed || (notifyCustomer && finalStatus === "shipped")) {
           /*
            * Send shipping email through the same EmailJS service
            * already used by PugPep order confirmations.
@@ -1086,7 +1115,7 @@ export default function AdminPage() {
 
             await emailjs.send(
               EMAILJS_SERVICE_ID,
-              newlyProcessed ? PROCESSED_EMAIL_TEMPLATE_ID : SHIPPING_EMAIL_TEMPLATE_ID,
+              (newlyProcessed || (resendTrackingEmail && finalStatus === "processed")) ? PROCESSED_EMAIL_TEMPLATE_ID : SHIPPING_EMAIL_TEMPLATE_ID,
               {
                 /*
                  * Recipient / greeting variables
@@ -1231,7 +1260,9 @@ export default function AdminPage() {
           : "";
 
       setNotice(
-        newlyProcessed
+        resendTrackingEmail
+          ? `Order ${currentOrder.order_number}: ${carrier.toUpperCase()} tracking ${cleanedTracking} saved. ${warnings.length ? "Email could not be confirmed; you may retry." : "Updated tracking email accepted by EmailJS."}${warningText}`
+          : newlyProcessed
           ? `Order ${currentOrder.order_number} marked Processed. Tracking ${cleanedTracking} was saved and the Processed email was attempted.${warningText}`
           : notifyCustomer && finalStatus === "shipped"
           ? `Order ${currentOrder.order_number} marked shipped. Tracking ${cleanedTracking} was saved and customer notifications were attempted.${warningText}`
@@ -1245,6 +1276,9 @@ export default function AdminPage() {
       setShippingCarrier(carrier);
 
       await loadOrders();
+    } catch (deliveryError) {
+      console.error("Delivery update failed:", deliveryError);
+      setNotice("Delivery update could not be confirmed. Reload the order before retrying.");
     } finally {
       setSavingDelivery(false);
     }
@@ -2426,6 +2460,29 @@ export default function AdminPage() {
                             ? "Shipping..."
                             : "Mark Shipped & Notify Customer"}
                         </button>
+
+                        {order.status === "paid" && !order.is_internal_order &&
+                          ["processed", "shipped", "out for delivery", "delivered"].includes(String(order.shipping_status || "").trim().toLowerCase()) && (
+                          <button
+                            type="button"
+                            onClick={() => void saveDeliveryUpdate(
+                              order.id,
+                              String(order.shipping_status || "").trim().toLowerCase(),
+                              trackingNumber,
+                              false,
+                              shippingCarrier,
+                              true
+                            )}
+                            disabled={savingDelivery || !trackingNumber.trim() || !shippingCarrier}
+                            style={{
+                              ...shipNotifyButton,
+                              opacity: savingDelivery || !trackingNumber.trim() || !shippingCarrier ? 0.5 : 1,
+                            }}
+                            title="Save corrected tracking and carrier, then resend the customer email without changing fulfillment status"
+                          >
+                            {savingDelivery ? "Saving..." : "Update Tracking & Resend Email"}
+                          </button>
+                        )}
 
                         {scannerOpen && (
                           <div style={scannerPanel}>

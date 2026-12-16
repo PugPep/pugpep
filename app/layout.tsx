@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 
 import { createClient } from "../lib/supabaseClient";
 import { loadStorefrontSales, getPrimaryStorefrontCampaign } from "../lib/storefrontCampaigns";
@@ -54,155 +54,19 @@ export default function RootLayout({
 
   ] = useState(false);
 
-  const pathname = usePathname();
-  const isProductPage = pathname?.startsWith("/products/") ?? false;
-  const [mobileHeaderHidden, setMobileHeaderHidden] = useState(false);
-
-  const [
-
-    desktopHeaderOpen,
-
-    setDesktopHeaderOpen,
-
-  ] = useState(false);
-
-  const desktopHeaderCloseTimer =
-
-    useRef<
-
-      ReturnType<typeof setTimeout> | null
-
-    >(null);
-
-  function cancelDesktopHeaderClose() {
-
-    if (
-
-      desktopHeaderCloseTimer.current
-
-    ) {
-
-      clearTimeout(
-
-        desktopHeaderCloseTimer.current
-
-      );
-
-      desktopHeaderCloseTimer.current =
-
-        null;
-
-    }
-
-  }
-
-  function openDesktopHeader() {
-
-    cancelDesktopHeaderClose();
-
-    setDesktopHeaderOpen(true);
-
-  }
-
-  function closeDesktopHeaderImmediately() {
-
-    cancelDesktopHeaderClose();
-
-    setDesktopHeaderOpen(false);
-
-  }
-
-  function scheduleDesktopHeaderClose() {
-
-    cancelDesktopHeaderClose();
-
-    desktopHeaderCloseTimer.current =
-
-      setTimeout(() => {
-
-        setDesktopHeaderOpen(false);
-
-        desktopHeaderCloseTimer.current =
-
-          null;
-
-      }, 1200);
-
-  }
-
   useEffect(() => {
-
-    function handleEscape(
-
-      event: KeyboardEvent
-
-    ) {
-
-      if (
-
-        event.key ===
-
-        "Escape"
-
-      ) {
-
-        setMenuOpen(false);
-
-        closeDesktopHeaderImmediately();
-
-      }
-
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
     }
-
-    window.addEventListener(
-
-      "keydown",
-
-      handleEscape
-
-    );
-
-    return () => {
-
-      window.removeEventListener(
-
-        "keydown",
-
-        handleEscape
-
-      );
-
-      cancelDesktopHeaderClose();
-
-    };
-
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
   }, []);
-
-  useEffect(() => {
-    let previousY = window.scrollY;
-    const onScroll = () => {
-      const currentY = window.scrollY;
-      if (window.innerWidth > 800) {
-        setMobileHeaderHidden(false);
-        previousY = currentY;
-        return;
-      }
-      if (currentY < 70 || menuOpen) {
-        setMobileHeaderHidden(false);
-      } else if (Math.abs(currentY - previousY) > 5) {
-        setMobileHeaderHidden(currentY > previousY);
-      }
-      previousY = currentY;
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [menuOpen]);
 
   return (
 
     <html lang="en">
 
-      <body style={bodyStyle} className={isProductPage ? "product-page-layout" : undefined}>
+      <body style={bodyStyle}>
 
         <style>{`
 
@@ -232,27 +96,7 @@ export default function RootLayout({
           }
 
           .siteHeaderShell {
-
-            transform: translateY(-100%);
-
-            transition:
-
-              transform 360ms ease,
-
-              box-shadow 360ms ease;
-
-          }
-
-          .siteHeaderShell.open {
-
-            transform: translateY(0);
-
-          }
-
-          .topActivationStrip {
-
-            display: block;
-
+            transform: none;
           }
 
           .mobileMenuButton {
@@ -302,21 +146,6 @@ export default function RootLayout({
           }
 
           @media (max-width: 800px) {
-
-            .topActivationStrip {
-
-              display: none !important;
-
-            }
-
-            .siteHeaderShell {
-              position: sticky !important;
-              transform: translateY(0) !important;
-              transition: transform 260ms ease !important;
-            }
-            .siteHeaderShell.mobileHidden {
-              transform: translateY(-100%) !important;
-            }
 
             .desktopNav {
 
@@ -436,12 +265,6 @@ export default function RootLayout({
 
           }
 
-          body.product-page-layout .siteHeaderShell {
-            position: static !important;
-            margin-top: ${announcementHeight}px;
-            transform: none !important;
-          }
-
           @media (prefers-reduced-motion: reduce) {
 
             .siteHeaderShell {
@@ -464,7 +287,8 @@ export default function RootLayout({
 
           <PromoCapture />
 
-          {/* Persistent announcement strip: independent of the auto-hiding navigation. */}
+          {/* Sticky header stays in document flow so content starts below it. */}
+          <div style={{ position: "sticky", top: 0, zIndex: 100001, width: "100%" }}>
           <div className="persistentAnnouncement" style={topTicker}>
 
               <div
@@ -539,49 +363,7 @@ export default function RootLayout({
 
           </div>
 
-          {!isProductPage && <div
-
-            className="topActivationStrip"
-
-            style={activationStrip}
-
-            onMouseEnter={
-
-              openDesktopHeader
-
-            }
-
-            aria-hidden="true"
-
-          >
-
-            <span
-
-              style={activationGlow}
-
-            />
-
-          </div>}
-
-          <header
-
-            className={`siteHeaderShell${desktopHeaderOpen ? " open" : ""}${mobileHeaderHidden && !menuOpen ? " mobileHidden" : ""}`}
-
-            style={headerShell}
-
-            onMouseEnter={
-
-              isProductPage ? undefined : openDesktopHeader
-
-            }
-
-            onMouseLeave={
-
-              isProductPage ? undefined : scheduleDesktopHeaderClose
-
-            }
-
-          >
+          <header className="siteHeaderShell" style={headerShell}>
 
             <nav
 
@@ -604,8 +386,6 @@ export default function RootLayout({
                   onClick={() => {
 
                     setMenuOpen(false);
-
-                    closeDesktopHeaderImmediately();
 
                   }}
 
@@ -645,18 +425,11 @@ export default function RootLayout({
 
                   label="HOME"
 
-                  closeHeader={
-
-                    closeDesktopHeaderImmediately
-
-                  }
-
                 />
 
                 <NavLink
                   href="/create-custom-kit"
                   label="CREATE A KIT"
-                  closeHeader={closeDesktopHeaderImmediately}
                 />
 
                 <NavLink
@@ -664,12 +437,6 @@ export default function RootLayout({
                   href="/about"
 
                   label="ABOUT"
-
-                  closeHeader={
-
-                    closeDesktopHeaderImmediately
-
-                  }
 
                 />
 
@@ -679,12 +446,6 @@ export default function RootLayout({
 
                   label="QUALITY"
 
-                  closeHeader={
-
-                    closeDesktopHeaderImmediately
-
-                  }
-
                 />
 
                 <NavLink
@@ -693,12 +454,6 @@ export default function RootLayout({
 
                   label="CONTACT"
 
-                  closeHeader={
-
-                    closeDesktopHeaderImmediately
-
-                  }
-
                 />
 
                 <NavLink
@@ -706,12 +461,6 @@ export default function RootLayout({
                   href="/account"
 
                   label="MY ACCOUNT"
-
-                  closeHeader={
-
-                    closeDesktopHeaderImmediately
-
-                  }
 
                 />
 
@@ -892,6 +641,7 @@ export default function RootLayout({
             )}
 
           </header>
+          </div>
 
           <FloatingCart />
 
@@ -1234,15 +984,11 @@ function NavLink({
 
   label,
 
-  closeHeader,
-
 }: {
 
   href: string;
 
   label: string;
-
-  closeHeader: () => void;
 
 }) {
 
@@ -1253,8 +999,6 @@ function NavLink({
       href={href}
 
       style={navLink}
-
-      onClick={closeHeader}
 
     >
 
@@ -1326,69 +1070,11 @@ const bodyStyle = {
 
 const announcementHeight = 34;
 
-const activationStrip = {
-
-  position:
-
-    "fixed" as const,
-
-  zIndex: 100000,
-
-  top: announcementHeight,
-
-  left: 0,
-
-  width: "100%",
-
-  height: 14,
-
-  cursor: "default",
-
-  background:
-
-    "linear-gradient(180deg, rgba(0,217,255,.20), rgba(0,0,0,0))",
-
-};
-
-const activationGlow = {
-
-  position:
-
-    "absolute" as const,
-
-  top: 0,
-
-  left: "50%",
-
-  width: 180,
-
-  height: 3,
-
-  transform:
-
-    "translateX(-50%)",
-
-  borderRadius: 999,
-
-  background:
-
-    "linear-gradient(90deg, transparent, #00d9ff, #ff45d8, transparent)",
-
-  boxShadow:
-
-    "0 0 12px rgba(0,217,255,.55)",
-
-};
-
 const headerShell = {
 
-  position:
-
-    "fixed" as const,
+  position: "relative" as const,
 
   zIndex: 99999,
-
-  top: announcementHeight,
 
   left: 0,
 
@@ -1606,7 +1292,7 @@ const mobileNavLink = {
 
 const topTicker = {
 
-  position: "fixed" as const,
+  position: "relative" as const,
   zIndex: 100001,
   top: 0,
   left: 0,
